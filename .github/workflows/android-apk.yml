@@ -1,0 +1,96 @@
+name: Android APK
+
+on:
+  workflow_dispatch:
+  push:
+    branches: ["claude/**", main]
+    paths:
+      - "apps/mobile/**"
+      - ".github/workflows/android-apk.yml"
+
+permissions:
+  contents: write # needed to publish the APK as a release asset
+
+jobs:
+  apk:
+    name: Build release APK
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: apps/mobile
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 17
+
+      - uses: subosito/flutter-action@v2
+        with:
+          channel: stable
+          cache: true
+
+      - run: flutter pub get
+
+      # Fixed signing key: the encrypted keystore lives in the repo
+      # (android/driveranalytics.jks.enc); the passphrase is the repository
+      # secret ANDROID_SIGNING_PASSPHRASE. Same key on every build ⇒ updates
+      # install over the existing app instead of failing with
+      # "App nicht installiert".
+      - name: Signierschlüssel entschlüsseln
+        env:
+          PASSPHRASE: ${{ secrets.ANDROID_SIGNING_PASSPHRASE }}
+        run: |
+          if [ -z "$PASSPHRASE" ]; then
+            echo "::error::Repository-Secret ANDROID_SIGNING_PASSPHRASE fehlt."
+            echo "::error::Anlegen unter: Settings → Secrets and variables → Actions → New repository secret"
+            exit 1
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 \
+            -in android/driveranalytics.jks.enc \
+            -out android/app/driveranalytics.jks \
+            -pass env:PASSPHRASE
+          {
+            echo "storePassword=$PASSPHRASE"
+            echo "keyPassword=$PASSPHRASE"
+            echo "keyAlias=driveranalytics"
+            echo "storeFile=driveranalytics.jks"
+          } > android/key.properties
+
+      # --build-number from the run number: every build is a proper version
+      # upgrade, never a same-version sideload conflict.
+      #
+      # --split-per-abi keeps each APK about a third the size of the universal
+      # one (which bundles native code for every architecture). arm64-v8a fits
+      # essentially every phone made since ~2017.
+      - run: flutter build apk --release --split-per-abi --build-number=${{ github.run_number }}
+
+      # Universal APK as a fallback for unusual/older devices
+      - run: flutter build apk --release --build-number=${{ github.run_number }}
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: driver-analytics-apk
+          path: apps/mobile/build/app/outputs/flutter-apk/*.apk
+          retention-days: 30
+
+      # Also publish to a rolling "apk-latest" release so the APKs can be
+      # downloaded WITHOUT a GitHub login (artifacts require one):
+      # https://github.com/<owner>/<repo>/releases/download/apk-latest/app-arm64-v8a-release.apk
+      - uses: softprops/action-gh-release@v2
+        with:
+          tag_name: apk-latest
+          name: Driver Analytics APK (neueste Version)
+          body: |
+            Automatisch gebaute Test-APK vom letzten Push (${{ github.sha }}).
+            Direkt herunterladen und installieren — kein GitHub-Login nötig.
+
+            - `app-arm64-v8a-release.apk` — für praktisch alle aktuellen Handys (empfohlen)
+            - `app-armeabi-v7a-release.apk` — für sehr alte 32-Bit-Geräte
+            - `app-release.apk` — Universal, funktioniert überall, aber deutlich größer
+          prerelease: true
+          files: |
+            apps/mobile/build/app/outputs/flutter-apk/app-arm64-v8a-release.apk
+            apps/mobile/build/app/outputs/flutter-apk/app-armeabi-v7a-release.apk
+            apps/mobile/build/app/outputs/flutter-apk/app-release.apk
