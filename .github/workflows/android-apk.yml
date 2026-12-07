@@ -33,16 +33,41 @@ jobs:
 
       - run: flutter pub get
 
-      # Signed with the debug keystore (see android/app/build.gradle.kts) —
-      # installable on any device for testing, not for Play Store upload.
+      # Fixed signing key: the encrypted keystore lives in the repo
+      # (android/driveranalytics.jks.enc); the passphrase is the repository
+      # secret ANDROID_SIGNING_PASSPHRASE. Same key on every build ⇒ updates
+      # install over the existing app instead of failing with
+      # "App nicht installiert".
+      - name: Signierschlüssel entschlüsseln
+        env:
+          PASSPHRASE: ${{ secrets.ANDROID_SIGNING_PASSPHRASE }}
+        run: |
+          if [ -z "$PASSPHRASE" ]; then
+            echo "::error::Repository-Secret ANDROID_SIGNING_PASSPHRASE fehlt."
+            echo "::error::Anlegen unter: Settings → Secrets and variables → Actions → New repository secret"
+            exit 1
+          fi
+          openssl enc -d -aes-256-cbc -pbkdf2 \
+            -in android/driveranalytics.jks.enc \
+            -out android/app/driveranalytics.jks \
+            -pass env:PASSPHRASE
+          {
+            echo "storePassword=$PASSPHRASE"
+            echo "keyPassword=$PASSPHRASE"
+            echo "keyAlias=driveranalytics"
+            echo "storeFile=driveranalytics.jks"
+          } > android/key.properties
+
+      # --build-number from the run number: every build is a proper version
+      # upgrade, never a same-version sideload conflict.
       #
       # --split-per-abi keeps each APK about a third the size of the universal
       # one (which bundles native code for every architecture). arm64-v8a fits
       # essentially every phone made since ~2017.
-      - run: flutter build apk --release --split-per-abi
+      - run: flutter build apk --release --split-per-abi --build-number=${{ github.run_number }}
 
       # Universal APK as a fallback for unusual/older devices
-      - run: flutter build apk --release
+      - run: flutter build apk --release --build-number=${{ github.run_number }}
 
       - uses: actions/upload-artifact@v4
         with:

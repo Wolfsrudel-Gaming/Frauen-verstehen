@@ -1,7 +1,24 @@
+import java.io.FileInputStream
+import java.util.Properties
+
 plugins {
     id("com.android.application")
     // The Flutter Gradle Plugin must be applied after the Android and Kotlin Gradle plugins.
     id("dev.flutter.flutter-gradle-plugin")
+}
+
+// Fixed signing key so every build carries the SAME signature — Android only
+// installs updates whose signature matches the installed app. CI runners are
+// ephemeral; their auto-generated debug keys differ per build, which made
+// every update fail with "App nicht installiert".
+val keystoreProperties = Properties().apply {
+    val f = rootProject.file("key.properties")
+    if (!f.exists()) {
+        throw GradleException(
+            "android/key.properties fehlt — Builds müssen mit dem festen Schlüssel signiert werden."
+        )
+    }
+    load(FileInputStream(f))
 }
 
 android {
@@ -27,11 +44,18 @@ android {
         versionName = flutter.versionName
     }
 
+    signingConfigs {
+        create("release") {
+            storeFile = file(keystoreProperties["storeFile"] as String)
+            storePassword = keystoreProperties["storePassword"] as String
+            keyAlias = keystoreProperties["keyAlias"] as String
+            keyPassword = keystoreProperties["keyPassword"] as String
+        }
+    }
+
     buildTypes {
         release {
-            // TODO: Add your own signing config for the release build.
-            // Signing with the debug keys for now, so `flutter run --release` works.
-            signingConfig = signingConfigs.getByName("debug")
+            signingConfig = signingConfigs.getByName("release")
         }
     }
 }
